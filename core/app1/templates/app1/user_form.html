@@ -17,9 +17,12 @@
         {% endif %}
       </div>
     {% endfor %}
-    <button type="submit" class="bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded">
-      Create
-    </button>
+    <div class="flex justify-between items-center">
+      <button type="submit" class="bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded">
+        Create
+      </button>
+      <a href="{% url 'user_list' %}" class="text-gray-600 hover:text-gray-800">⬅ Back to Users</a>
+    </div>
   </form>
 </div>
 {% endblock %}

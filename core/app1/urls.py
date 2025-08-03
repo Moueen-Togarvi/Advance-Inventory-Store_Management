@@ -27,7 +27,7 @@ urlpatterns = [
     path('logout/', views.logout_view, name='logout'),
     path('users/edit/<int:user_id>/', views.user_edit, name='user_edit'),
     path('users/delete/<int:user_id>/', views.user_delete, name='user_delete'),
-    path('fast-checkout/', views.fast_checkout, name='fast_checkout'),
+
     path('categories/add/', views.category_create, name='category_create'),
     path('categories/edit/<int:category_id>/', views.category_edit, name='category_edit'),
     path('categories/delete/<int:category_id>/', views.category_delete, name='category_delete'),
@@ -35,8 +35,16 @@ urlpatterns = [
     path('suppliers/add/', views.supplier_create, name='supplier_create'),
     path('suppliers/<int:pk>/edit/', views.supplier_edit, name='supplier_edit'),
     path('suppliers/<int:pk>/delete/', views.supplier_delete, name='supplier_delete'),
-
-
+    
+    # Customer Management URLs
+    path('customers/', views.customer_list, name='customer_list'),
+    path('customers/add/', views.customer_create, name='customer_create'),
+    path('customers/<int:customer_id>/edit/', views.customer_edit, name='customer_edit'),
+    path('customers/<int:customer_id>/delete/', views.customer_delete, name='customer_delete'),
+    path('customers/<int:customer_id>/', views.customer_detail, name='customer_detail'),
+    
+    # Payment URLs
+    path('payments/add/', views.payment_create, name='payment_create'),
 ]
 
 

@@ -15,9 +15,14 @@ class CustomUserAdmin(UserAdmin):
         ('Role Info', {'fields': ('role',)}),
     )
 
-from .models import Product, Category, Supplier, StockHistory, CustomUser
+from .models import Product, Category, Supplier, StockHistory, CustomUser, Customer, Payment
 
 admin.site.register(Product)
 admin.site.register(Category)
 admin.site.register(Supplier)
 admin.site.register(StockHistory)
+admin.site.register(Customer)
+admin.site.register(Payment)
+
+
+

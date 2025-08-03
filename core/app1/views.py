@@ -3,15 +3,15 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required, user_passes_test
 from django.db import transaction
 from django.utils import timezone
-from django.db.models import Sum
+from django.db.models import Sum, Count
 from django.db.models.functions import TruncDay, TruncMonth, TruncWeek
 from django.http import JsonResponse, HttpResponse
 from django.template.loader import get_template
 from django.contrib.auth import get_user_model
 from xhtml2pdf import pisa
 from django.contrib.auth.decorators import login_required, user_passes_test
-from .models import Product, StockHistory, Sale, SaleItem, Supplier, CustomUser, Category
-from .forms import ProductForm, StockTransactionForm, SaleItemFormSet, LoginForm, CategoryForm
+from .models import Product, StockHistory, Sale, SaleItem, Supplier, CustomUser, Category, Customer, Payment
+from .forms import ProductForm, StockTransactionForm, SaleItemFormSet, LoginForm, CategoryForm, CustomerForm, PaymentForm, CreditSaleForm
 from django.contrib.auth import authenticate, login, logout
 from django.shortcuts import render, redirect
 from .forms import LoginForm
@@ -19,6 +19,7 @@ from django.contrib.auth.forms import UserCreationForm
 from django.views.decorators.csrf import csrf_exempt
 from .forms import ReturnForm
 from decimal import Decimal
+from django.db import models
 
 # ✅ Role Checkers
 def is_admin(user):
@@ -104,22 +105,49 @@ def stock_transaction_view(request):
 @transaction.atomic
 def create_sale(request):
     payment_choices = Sale.PAYMENT_METHOD_CHOICES
+    customers = Customer.objects.all().order_by('name')
+    
+    # Get customer from URL parameter
+    customer_id = request.GET.get('customer')
+    selected_customer = None
+    
+    if customer_id:
+        try:
+            selected_customer = Customer.objects.get(id=customer_id)
+        except Customer.DoesNotExist:
+            pass
+    
     if request.method == 'POST':
         formset = SaleItemFormSet(request.POST)
         payment_method = request.POST.get('payment_method', 'cash')
+        customer_id = request.POST.get('customer')
+        paid_amount = Decimal(request.POST.get('paid_amount', 0))
+        
         # If cashier, force sale_discount to 0
         if request.user.role == 'cashier':
             sale_discount = 0
         else:
             sale_discount = request.POST.get('sale_discount', 0)
+            
         if formset.is_valid():
             if not CustomUser.objects.filter(id=request.user.id).exists():
                 messages.error(request, "Cashier user does not exist. Please log in again.")
                 return redirect('login')
+                
+            # Get customer if selected
+            customer = None
+            if customer_id:
+                try:
+                    customer = Customer.objects.get(id=customer_id)
+                except Customer.DoesNotExist:
+                    pass
+                    
             sale = Sale.objects.create(
                 total_amount=0,
                 cashier=request.user,
+                customer=customer,
                 payment_method=payment_method,
+                paid_amount=paid_amount,
                 discount=sale_discount or 0
             )
             total = 0
@@ -151,6 +179,15 @@ def create_sale(request):
                     )
                     product.quantity -= quantity
                     product.save()
+                    
+                    # Create stock history log for the sale
+                    StockHistory.objects.create(
+                        product=product,
+                        change=-quantity,  # Negative because stock is being reduced
+                        reason=f"Sale #{sale.id} - {quantity} units sold",
+                        user=request.user
+                    )
+                    
                     total += (price * quantity) - item_discount
                     created_items += 1
             if created_items == 0:
@@ -160,81 +197,26 @@ def create_sale(request):
             total -= Decimal(sale_discount or 0)
             sale.total_amount = total
             sale.save()
+            
+            # Update customer balance if credit sale
+            if payment_method == 'credit' and customer:
+                customer.current_balance += sale.remaining_amount
+                customer.save()
+                
             return render(request, 'app1/sale_success.html', {'sale': sale})
     else:
         formset = SaleItemFormSet()
-    return render(request, 'app1/sale_create.html', {'formset': formset, 'payment_choices': payment_choices})
+    return render(request, 'app1/sale_create.html', {
+        'formset': formset, 
+        'payment_choices': payment_choices,
+        'customers': customers,
+        'selected_customer': selected_customer
+    })
 
     
 @csrf_exempt
 @login_required
-@user_passes_test(lambda u: u.is_authenticated and (u.role == 'cashier' or u.role == 'admin'))
-def fast_checkout(request):
-    payment_choices = Sale.PAYMENT_METHOD_CHOICES
-    if 'cart' not in request.session:
-        request.session['cart'] = []
-    cart = request.session['cart']
-    message = ''
-    if request.method == 'POST':
-        barcode = request.POST.get('barcode')
-        payment_method = request.POST.get('payment_method', 'cash')
-        # If cashier, force sale_discount to 0
-        if request.user.role == 'cashier':
-            sale_discount = 0.0
-        else:
-            sale_discount = float(request.POST.get('sale_discount', 0))
-        if barcode:
-            try:
-                product = Product.objects.get(sku=barcode)
-                found = False
-                for item in cart:
-                    if item['id'] == product.id:
-                        item['quantity'] += 1
-                        found = True
-                        break
-                if not found:
-                    cart.append({'id': product.id, 'name': product.name, 'price': float(product.selling_price), 'quantity': 1, 'discount': 0})
-                request.session['cart'] = cart
-                message = f"Added {product.name}"
-            except Product.DoesNotExist:
-                message = "Product not found!"
-        elif 'finalize' in request.POST:
-            sale = Sale.objects.create(total_amount=0, cashier=request.user, payment_method=payment_method, discount=sale_discount)
-            total = 0
-            for item in cart:
-                try:
-                    product = Product.objects.get(id=item['id'])
-                except Product.DoesNotExist:
-                    messages.error(request, f"Product with ID {item['id']} not found. Sale not completed.")
-                    sale.delete()
-                    return redirect('fast_checkout')
-                # If cashier, force item_discount to 0
-                if request.user.role == 'cashier':
-                    item_discount = 0
-                else:
-                    item_discount = item.get('discount', 0)
-                SaleItem.objects.create(sale=sale, product=product, quantity=item['quantity'], price_per_item=product.selling_price, discount=item_discount)
-                product.quantity -= item['quantity']
-                product.save()
-                total += (product.selling_price * item['quantity']) - float(item_discount)
-            total -= Decimal(sale_discount)
-            sale.total_amount = total
-            sale.save()
-            request.session['cart'] = []
-            return render(request, 'app1/sale_success.html', {'sale': sale})
-        elif 'clear' in request.POST:
-            request.session['cart'] = []
-            cart = []
-    cart_details = []
-    for item in cart:
-        cart_details.append(item)
-    total = sum((item['price'] * item['quantity']) - float(item.get('discount', 0)) for item in cart_details)
-    # If cashier, do not subtract sale_discount
-    if request.user.role == 'cashier':
-        total -= 0
-    else:
-        total -= float(request.POST.get('sale_discount', 0)) if request.method == 'POST' else 0
-    return render(request, 'app1/fast_checkout.html', {'cart': cart_details, 'total': total, 'message': message, 'payment_choices': payment_choices})
+
 
 @login_required
 @user_passes_test(lambda u: u.is_authenticated and (u.role == 'cashier' or u.role == 'admin'))
@@ -259,6 +241,14 @@ def dashboard(request):
     today = timezone.now().date()
     today_sales = Sale.objects.filter(date__date=today)
     total_sales_today = today_sales.aggregate(total=Sum('total_amount'))['total'] or 0
+    
+    # Get sales from last 24 hours
+    from datetime import timedelta
+    last_24_hours = timezone.now() - timedelta(hours=24)
+    recent_sales_24h = Sale.objects.select_related('cashier').filter(date__gte=last_24_hours).order_by('-date')[:10]
+    total_sales_24h = Sale.objects.filter(date__gte=last_24_hours).aggregate(total=Sum('total_amount'))['total'] or 0
+    
+    # Keep the original recent_sales for backward compatibility
     recent_sales = Sale.objects.select_related('cashier').order_by('-date')[:5]
     from app1.models import SaleItem
     top_selling = (
@@ -271,7 +261,9 @@ def dashboard(request):
         'total_products': total_products,
         'low_stock_products': low_stock_products,
         'total_sales_today': total_sales_today,
+        'total_sales_24h': total_sales_24h,
         'recent_sales': recent_sales,
+        'recent_sales_24h': recent_sales_24h,
         'top_selling': top_selling,
     })
 
@@ -293,7 +285,20 @@ def stock_logs(request):
         logs = logs.filter(user_id=user_id)
     if date:
         logs = logs.filter(created_at__date=date)
-    return render(request, 'app1/stock_logs.html', {'logs': logs, 'products': products, 'users': users})
+    
+    # Calculate statistics
+    total_logs = logs.count()
+    stock_added = logs.filter(change__gt=0).count()
+    stock_reduced = logs.filter(change__lt=0).count()
+    
+    return render(request, 'app1/stock_logs.html', {
+        'logs': logs, 
+        'products': products, 
+        'users': users,
+        'total_logs': total_logs,
+        'stock_added': stock_added,
+        'stock_reduced': stock_reduced
+    })
 
 
 # ✅ Restock — Admin only
@@ -308,62 +313,194 @@ def restock_request(request):
 @login_required
 @user_passes_test(is_admin)
 def sales_report(request):
-    daily = Sale.objects.annotate(day=TruncDay('date')).values('day').annotate(total=Sum('total_amount')).order_by('-day')
-    monthly = Sale.objects.annotate(month=TruncMonth('date')).values('month').annotate(total=Sum('total_amount')).order_by('-month')
-    sales = Sale.objects.all().order_by('-date')
-    payment_totals = {
-        'cash': Sale.objects.filter(payment_method='cash').aggregate(total=Sum('total_amount'))['total'],
-        'card': Sale.objects.filter(payment_method='card').aggregate(total=Sum('total_amount'))['total'],
-        'wallet': Sale.objects.filter(payment_method='wallet').aggregate(total=Sum('total_amount'))['total'],
-    }
-    # Calculate total refunded per sale
-    from app1.models import Return, SaleItem
+    # Get search parameters
+    search_query = request.GET.get('search', '')
+    date_from = request.GET.get('date_from', '')
+    date_to = request.GET.get('date_to', '')
+    payment_method = request.GET.get('payment_method', '')
+    min_amount = request.GET.get('min_amount', '')
+    max_amount = request.GET.get('max_amount', '')
+    
+    # Base queryset
+    sales_queryset = Sale.objects.select_related('customer', 'cashier').prefetch_related('items__product')
+    
+    # Apply filters
+    if search_query:
+        sales_queryset = sales_queryset.filter(
+            models.Q(id__icontains=search_query) |
+            models.Q(customer__name__icontains=search_query) |
+            models.Q(cashier__username__icontains=search_query) |
+            models.Q(items__product__name__icontains=search_query)
+        ).distinct()
+    
+    if date_from:
+        sales_queryset = sales_queryset.filter(date__date__gte=date_from)
+    
+    if date_to:
+        sales_queryset = sales_queryset.filter(date__date__lte=date_to)
+    
+    if payment_method:
+        sales_queryset = sales_queryset.filter(payment_method=payment_method)
+    
+    if min_amount:
+        sales_queryset = sales_queryset.filter(total_amount__gte=min_amount)
+    
+    if max_amount:
+        sales_queryset = sales_queryset.filter(total_amount__lte=max_amount)
+    
+    # Get filtered sales
+    sales = sales_queryset.order_by('-date')
+    
+    # Calculate summary statistics
+    total_sales = sales.count()
+    total_revenue = sales.aggregate(total=Sum('total_amount'))['total'] or 0
+    total_discount = sales.aggregate(total=Sum('discount'))['total'] or 0
+    total_refunds = sales.aggregate(total=Sum('return__amount'))['total'] or 0
+    net_revenue = total_revenue - total_discount - total_refunds
+    
+    # Daily sales (filtered)
+    daily = sales.annotate(day=TruncDay('date')).values('day').annotate(
+        total=Sum('total_amount'),
+        count=Count('id')
+    ).order_by('-day')
+    
+    # Monthly sales (filtered)
+    monthly = sales.annotate(month=TruncMonth('date')).values('month').annotate(
+        total=Sum('total_amount'),
+        count=Count('id')
+    ).order_by('-month')
+    
+    # Payment method totals (filtered)
+    payment_totals = {}
+    for method, _ in Sale.PAYMENT_METHOD_CHOICES:
+        total = sales.filter(payment_method=method).aggregate(total=Sum('total_amount'))['total'] or 0
+        payment_totals[method] = total
+    
+    # Calculate refunds per sale
+    from app1.models import Return
     refunds = {}
     for sale in sales:
-        refunds[sale.id] = sum(r.amount for r in Return.objects.filter(sale=sale))
+        refunds[sale.id] = Return.objects.filter(sale=sale).aggregate(total=Sum('amount'))['total'] or 0
+    
+    # Profit/Loss calculations (filtered)
+    def calculate_profit_loss(items_queryset):
+        revenue = sum(i.price_per_item * i.quantity for i in items_queryset)
+        cost = sum((i.product.cost_price if i.product else 0) * i.quantity for i in items_queryset)
+        profit = revenue - cost
+        return revenue, cost, profit
+    
     # Profit/Loss by day
     profit_loss_day = []
-    for d in SaleItem.objects.annotate(day=TruncDay('sale__date')).values('day').distinct().order_by('-day'):
+    for d in daily:
         day = d['day']
-        items = SaleItem.objects.filter(sale__date__date=day)
-        revenue = sum(i.price_per_item * i.quantity for i in items)
-        cost = sum((i.product.cost_price if i.product else 0) * i.quantity for i in items)
-        profit = revenue - cost
-        profit_loss_day.append({'period': day, 'revenue': revenue, 'cost': cost, 'profit': profit})
+        items = SaleItem.objects.filter(sale__in=sales.filter(date__date=day.date()))
+        revenue, cost, profit = calculate_profit_loss(items)
+        profit_loss_day.append({
+            'period': day, 
+            'revenue': revenue, 
+            'cost': cost, 
+            'profit': profit,
+            'sales_count': d['count']
+        })
+    
     # Profit/Loss by week
     profit_loss_week = []
-    for w in SaleItem.objects.annotate(week=TruncWeek('sale__date')).values('week').distinct().order_by('-week'):
+    for w in sales.annotate(week=TruncWeek('date')).values('week').distinct().order_by('-week'):
         week = w['week']
-        items = SaleItem.objects.filter(sale__date__week=week.isocalendar()[1], sale__date__year=week.year)
-        revenue = sum(i.price_per_item * i.quantity for i in items)
-        cost = sum((i.product.cost_price if i.product else 0) * i.quantity for i in items)
-        profit = revenue - cost
-        profit_loss_week.append({'period': week, 'revenue': revenue, 'cost': cost, 'profit': profit})
+        items = SaleItem.objects.filter(sale__in=sales.filter(
+            date__week=week.isocalendar()[1], 
+            date__year=week.year
+        ))
+        revenue, cost, profit = calculate_profit_loss(items)
+        profit_loss_week.append({
+            'period': week, 
+            'revenue': revenue, 
+            'cost': cost, 
+            'profit': profit
+        })
+    
     # Profit/Loss by month
     profit_loss_month = []
-    for m in SaleItem.objects.annotate(month=TruncMonth('sale__date')).values('month').distinct().order_by('-month'):
+    for m in monthly:
         month = m['month']
-        items = SaleItem.objects.filter(sale__date__month=month.month, sale__date__year=month.year)
-        revenue = sum(i.price_per_item * i.quantity for i in items)
-        cost = sum((i.product.cost_price if i.product else 0) * i.quantity for i in items)
-        profit = revenue - cost
-        profit_loss_month.append({'period': month, 'revenue': revenue, 'cost': cost, 'profit': profit})
-    return render(request, 'app1/sales_report.html', {
+        items = SaleItem.objects.filter(sale__in=sales.filter(
+            date__month=month.month, 
+            date__year=month.year
+        ))
+        revenue, cost, profit = calculate_profit_loss(items)
+        margin_percentage = (profit / revenue * 100) if revenue > 0 else 0
+        profit_loss_month.append({
+            'period': month, 
+            'revenue': revenue, 
+            'cost': cost, 
+            'profit': profit,
+            'sales_count': m['count'],
+            'margin_percentage': margin_percentage
+        })
+    
+    # Top selling products
+    top_products = SaleItem.objects.filter(sale__in=sales).values(
+        'product__name'
+    ).annotate(
+        total_quantity=Sum('quantity'),
+        total_revenue=Sum(models.F('price_per_item') * models.F('quantity'))
+    ).order_by('-total_quantity')[:10]
+    
+    # Top customers
+    top_customers = sales.values('customer__name').annotate(
+        total_spent=Sum('total_amount'),
+        visit_count=Count('id')
+    ).filter(customer__isnull=False).order_by('-total_spent')[:10]
+    
+    # Average order value
+    avg_order_value = total_revenue / total_sales if total_sales > 0 else 0
+    
+    # Sales by hour (for daily patterns)
+    sales_by_hour = sales.extra(
+        select={'hour': "EXTRACT(hour FROM date)"}
+    ).values('hour').annotate(
+        count=Count('id'),
+        total=Sum('total_amount')
+    ).order_by('hour')
+    
+    context = {
+        'sales': sales,
         'daily': daily,
         'monthly': monthly,
-        'sales': sales,
         'payment_totals': payment_totals,
         'refunds': refunds,
         'profit_loss_day': profit_loss_day,
         'profit_loss_week': profit_loss_week,
         'profit_loss_month': profit_loss_month,
-    })
+        'top_products': top_products,
+        'top_customers': top_customers,
+        'sales_by_hour': sales_by_hour,
+        'summary': {
+            'total_sales': total_sales,
+            'total_revenue': total_revenue,
+            'total_discount': total_discount,
+            'total_refunds': total_refunds,
+            'net_revenue': net_revenue,
+            'avg_order_value': avg_order_value,
+        },
+        'filters': {
+            'search_query': search_query,
+            'date_from': date_from,
+            'date_to': date_to,
+            'payment_method': payment_method,
+            'min_amount': min_amount,
+            'max_amount': max_amount,
+        },
+        'payment_methods': Sale.PAYMENT_METHOD_CHOICES,
+    }
+    
+    return render(request, 'app1/sales_report.html', context)
 
 
 # ✅ Sale Invoice + PDF
 @login_required
 def sale_invoice(request, sale_id):
-    sale = get_object_or_404(Sale, id=sale_id)
+    sale = get_object_or_404(Sale.objects.select_related('customer', 'cashier'), id=sale_id)
     sale_items = sale.items.select_related('product')
     total = sum(item.quantity * item.price_per_item - item.discount for item in sale_items) - sale.discount
     returns = sale.return_set.select_related('sale_item')
@@ -375,10 +512,10 @@ def sale_invoice(request, sale_id):
     })
 
 
-    
+
 @login_required
 def sale_invoice_pdf(request, sale_id):
-    sale = get_object_or_404(Sale, id=sale_id)
+    sale = get_object_or_404(Sale.objects.select_related('customer', 'cashier'), id=sale_id)
     sale_items = sale.items.select_related('product')
     total = sum(item.quantity * item.price_per_item - item.discount for item in sale_items) - sale.discount
     returns = sale.return_set.select_related('sale_item')
@@ -429,7 +566,7 @@ def get_product_by_barcode(request):
     except Product.DoesNotExist:
         return JsonResponse({'success': False})
 
-def login_view(request): 
+def login_view(request):
     if request.method == 'POST':
         form = LoginForm(request=request, data=request.POST)
         if form.is_valid():
@@ -524,6 +661,14 @@ def return_view(request, sale_id):
                 product = ret.sale_item.product
                 product.quantity += ret.quantity
                 product.save()
+                
+                # Create stock history log for the return
+                StockHistory.objects.create(
+                    product=product,
+                    change=ret.quantity,  # Positive because stock is being added back
+                    reason=f"Return from Sale #{sale.id} - {ret.quantity} units returned",
+                    user=request.user
+                )
             messages.success(request, 'Return processed successfully!')
             return redirect('sale_invoice', sale_id=sale.id)
     else:
@@ -619,5 +764,184 @@ def supplier_delete(request, pk):
 @login_required
 @user_passes_test(lambda u: u.is_authenticated and (u.role == 'admin' or u.role == 'cashier'))
 def sale_receipt(request, sale_id):
-    sale = get_object_or_404(Sale, id=sale_id)
+    sale = get_object_or_404(Sale.objects.select_related('customer', 'cashier'), id=sale_id)
+    sale_items = sale.items.all()
+    total = sum(item.subtotal() for item in sale_items) - sale.discount
     return render(request, 'app1/receipt.html', {'sale': sale, 'store_name': 'Store Name'})
+
+
+# Customer Management Views
+@login_required
+@user_passes_test(lambda u: u.is_authenticated and (u.role == 'admin' or u.role == 'cashier'))
+def customer_list(request):
+    # Get search and filter parameters
+    search_query = request.GET.get('search', '')
+    balance_filter = request.GET.get('balance_filter', '')
+    credit_filter = request.GET.get('credit_filter', '')
+    sort_by = request.GET.get('sort_by', '-created_at')
+    
+    # Base queryset
+    customers = Customer.objects.all()
+    
+    # Apply search filter
+    if search_query:
+        customers = customers.filter(
+            models.Q(name__icontains=search_query) |
+            models.Q(contact__icontains=search_query) |
+            models.Q(address__icontains=search_query)
+        )
+    
+    # Apply balance filter
+    if balance_filter == 'has_balance':
+        customers = customers.filter(current_balance__gt=0)
+    elif balance_filter == 'paid_up':
+        customers = customers.filter(current_balance=0)
+    
+    # Apply credit filter
+    if credit_filter == 'has_credit':
+        customers = customers.filter(credit_limit__gt=0)
+    elif credit_filter == 'no_credit':
+        customers = customers.filter(credit_limit=0)
+    
+    # Apply sorting
+    if sort_by == 'name':
+        customers = customers.order_by('name')
+    elif sort_by == 'balance':
+        customers = customers.order_by('-current_balance')
+    elif sort_by == 'credit_limit':
+        customers = customers.order_by('-credit_limit')
+    elif sort_by == 'recent':
+        customers = customers.order_by('-created_at')
+    else:
+        customers = customers.order_by('-created_at')
+    
+    # Calculate summary statistics
+    total_customers = customers.count()
+    customers_with_balance = customers.filter(current_balance__gt=0).count()
+    total_outstanding = customers.aggregate(total=Sum('current_balance'))['total'] or 0
+    total_credit_limit = customers.aggregate(total=Sum('credit_limit'))['total'] or 0
+    available_credit = total_credit_limit - total_outstanding
+    
+    # Get top customers by balance and credit usage
+    top_balance_customers = customers.filter(current_balance__gt=0).order_by('-current_balance')[:5]
+    top_credit_customers = customers.filter(credit_limit__gt=0).order_by('-credit_limit')[:5]
+    
+    # Get recent customers
+    recent_customers = customers.order_by('-created_at')[:5]
+    
+    # Get customer activity (sales and payments in last 30 days)
+    from django.utils import timezone
+    from datetime import timedelta
+    
+    thirty_days_ago = timezone.now() - timedelta(days=30)
+    active_customers = customers.filter(
+        models.Q(sale__date__gte=thirty_days_ago) |
+        models.Q(payment__created_at__gte=thirty_days_ago)
+    ).distinct().count()
+    
+    context = {
+        'customers': customers,
+        'summary': {
+            'total_customers': total_customers,
+            'customers_with_balance': customers_with_balance,
+            'total_outstanding': total_outstanding,
+            'total_credit_limit': total_credit_limit,
+            'available_credit': available_credit,
+            'active_customers': active_customers,
+        },
+        'top_balance_customers': top_balance_customers,
+        'top_credit_customers': top_credit_customers,
+        'recent_customers': recent_customers,
+        'filters': {
+            'search_query': search_query,
+            'balance_filter': balance_filter,
+            'credit_filter': credit_filter,
+            'sort_by': sort_by,
+        },
+    }
+    
+    return render(request, 'app1/customer_list.html', context)
+
+
+@login_required
+@user_passes_test(lambda u: u.is_authenticated and (u.role == 'admin' or u.role == 'cashier'))
+def customer_create(request):
+    if request.method == 'POST':
+        form = CustomerForm(request.POST)
+        if form.is_valid():
+            form.save()
+            messages.success(request, 'Customer created successfully!')
+            return redirect('customer_list')
+    else:
+        form = CustomerForm()
+    return render(request, 'app1/customer_form.html', {'form': form, 'title': 'Add Customer'})
+
+
+@login_required
+@user_passes_test(lambda u: u.is_authenticated and (u.role == 'admin' or u.role == 'cashier'))
+def customer_edit(request, customer_id):
+    customer = get_object_or_404(Customer, id=customer_id)
+    if request.method == 'POST':
+        form = CustomerForm(request.POST, instance=customer)
+        if form.is_valid():
+            form.save()
+            messages.success(request, 'Customer updated successfully!')
+            return redirect('customer_list')
+    else:
+        form = CustomerForm(instance=customer)
+    return render(request, 'app1/customer_form.html', {'form': form, 'title': 'Edit Customer'})
+
+
+@login_required
+@user_passes_test(lambda u: u.is_authenticated and (u.role == 'admin' or u.role == 'cashier'))
+def customer_delete(request, customer_id):
+    customer = get_object_or_404(Customer, id=customer_id)
+    if request.method == 'POST':
+        customer.delete()
+        messages.success(request, 'Customer deleted successfully!')
+        return redirect('customer_list')
+    return render(request, 'app1/customer_confirm_delete.html', {'customer': customer})
+
+
+# Payment Views
+@login_required
+@user_passes_test(lambda u: u.is_authenticated and (u.role == 'admin' or u.role == 'cashier'))
+def payment_create(request):
+    # Get customer from URL parameter
+    customer_id = request.GET.get('customer')
+    initial_data = {}
+    
+    if customer_id:
+        try:
+            customer = Customer.objects.get(id=customer_id)
+            initial_data['customer'] = customer
+        except Customer.DoesNotExist:
+            pass
+    
+    if request.method == 'POST':
+        form = PaymentForm(request.POST)
+        if form.is_valid():
+            payment = form.save(commit=False)
+            payment.created_by = request.user
+            payment.save()
+            messages.success(request, f'Payment of Rs. {payment.amount} recorded successfully!')
+            return redirect('customer_list')
+    else:
+        form = PaymentForm(initial=initial_data)
+    
+    return render(request, 'app1/payment_form.html', {'form': form})
+
+
+@login_required
+@user_passes_test(lambda u: u.is_authenticated and (u.role == 'admin' or u.role == 'cashier'))
+def customer_detail(request, customer_id):
+    customer = get_object_or_404(Customer, id=customer_id)
+    sales = Sale.objects.filter(customer=customer).order_by('-date')
+    payments = Payment.objects.filter(customer=customer).order_by('-created_at')
+    
+    context = {
+        'customer': customer,
+        'sales': sales,
+        'payments': payments,
+    }
+    return render(request, 'app1/customer_detail.html', context)

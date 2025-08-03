@@ -5,7 +5,7 @@
 
 
 <!-- Summary Cards -->
-<div class="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
+<div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 mb-8">
   <div class="bg-white p-6 rounded-xl shadow border border-blue-100">
     <h2 class="text-gray-600 font-medium">Total Products</h2>
     <p class="text-3xl font-bold text-blue-600">{{ total_products }}</p>
@@ -15,9 +15,10 @@
     <p class="text-3xl font-bold text-red-600">{{ low_stock_products.count }}</p>
   </div>
   <div class="bg-white p-6 rounded-xl shadow border border-green-100">
-    <h2 class="text-gray-600 font-medium">Today’s Sales</h2>
+    <h2 class="text-gray-600 font-medium">Today's Sales</h2>
     <p class="text-3xl font-bold text-green-600">Rs. {{ total_sales_today|floatformat:2 }}</p>
   </div>
+
 </div>
 
 <!-- Top-Selling and Low Stock Row -->
@@ -87,6 +88,15 @@
     <svg class="w-7 h-7" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/></svg>
     New Sale
   </a>
+  
+  <a href="{% url 'customer_list' %}" class="flex items-center justify-center gap-2 bg-gradient-to-r from-indigo-500 to-indigo-600 hover:from-indigo-600 hover:to-indigo-700 text-white font-semibold px-6 py-3 rounded-full shadow transition">
+    <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z"/></svg>
+    Customers
+  </a>
+  <a href="{% url 'payment_create' %}" class="flex items-center justify-center gap-2 bg-gradient-to-r from-emerald-500 to-emerald-600 hover:from-emerald-600 hover:to-emerald-700 text-white font-semibold px-6 py-3 rounded-full shadow transition">
+    <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1"/></svg>
+    Record Payment
+  </a>
   <a href="{% url 'sales_list' %}" class="flex items-center justify-center gap-2 bg-gradient-to-r from-purple-500 to-purple-600 hover:from-purple-600 hover:to-purple-700 text-white font-semibold px-6 py-3 rounded-full shadow transition">
     <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
     View Sales
@@ -111,34 +121,51 @@
   {% endif %}
 </div>
 
-<!-- Recent Sales -->
+<!-- Recent Sales (24 Hours) -->
 <div class="mb-6 bg-white mt-4 p-4 rounded-xl shadow border border-gray-200">
-  <h3 class="text-lg font-bold mb-4 text-gray-700 flex items-center">🧾 Recent Sales</h3>
-  <div style="max-height: 160px; overflow-y: auto;">
+  <h3 class="text-lg font-bold mb-4 text-gray-700 flex items-center">🕐 Recent Sales (Last 24 Hours)</h3>
+  <div style="max-height: 200px; overflow-y: auto;">
     <table class="min-w-full text-sm border border-gray-100 rounded-xl">
-      <thead class="bg-blue-50">
+      <thead class="bg-green-50">
         <tr>
           <th class="px-3 py-2 text-left text-gray-600 font-semibold">#</th>
-          <th class="px-3 py-2 text-left text-gray-600 font-semibold">Date</th>
+          <th class="px-3 py-2 text-left text-gray-600 font-semibold">Time</th>
           <th class="px-3 py-2 text-left text-gray-600 font-semibold">Amount</th>
+          <th class="px-3 py-2 text-left text-gray-600 font-semibold">Payment</th>
           <th class="px-3 py-2 text-left text-gray-600 font-semibold">Cashier</th>
         </tr>
       </thead>
       <tbody>
-        {% for sale in recent_sales %}
-        <tr class="border-b hover:bg-blue-50 transition">
-          <td class="px-3 py-2 font-semibold text-blue-700">#{{ sale.id }}</td>
-          <td class="px-3 py-2">{{ sale.date|date:"Y-m-d H:i" }}</td>
+        {% for sale in recent_sales_24h %}
+        <tr class="border-b hover:bg-green-50 transition">
+          <td class="px-3 py-2 font-semibold text-green-700">#{{ sale.id }}</td>
+          <td class="px-3 py-2">{{ sale.date|date:"H:i" }}</td>
           <td class="px-3 py-2 text-green-700 font-bold">Rs. {{ sale.total_amount }}</td>
+          <td class="px-3 py-2">
+            <span class="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium
+              {% if sale.payment_method == 'cash' %}bg-green-100 text-green-800
+              {% elif sale.payment_method == 'credit' %}bg-yellow-100 text-yellow-800
+              {% elif sale.payment_method == 'jazzcash' %}bg-blue-100 text-blue-800
+              {% elif sale.payment_method == 'bank' %}bg-purple-100 text-purple-800
+              {% else %}bg-gray-100 text-gray-800{% endif %}">
+              {{ sale.get_payment_method_display }}
+            </span>
+          </td>
           <td class="px-3 py-2">{{ sale.cashier }}</td>
         </tr>
         {% empty %}
-        <tr><td colspan="4" class="px-3 py-2 text-center text-gray-400">No recent sales.</td></tr>
+        <tr><td colspan="5" class="px-3 py-2 text-center text-gray-400">No sales in the last 24 hours.</td></tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
+  <div class="mt-3 text-sm text-gray-500 text-center">
+    Showing {{ recent_sales_24h|length }} sales from the last 24 hours
+  </div>
 </div>
+
+<!-- Recent Sales (All Time) -->
+
 </div>
 
 {% endblock %}

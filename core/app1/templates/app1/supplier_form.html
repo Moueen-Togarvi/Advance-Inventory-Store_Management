@@ -31,12 +31,14 @@
         {% endif %}
       </div>
     {% endfor %}
-    <button type="submit" class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded">
-      Save
-    </button>
-    <a href="{% url 'supplier_list' %}" class="ml-4 text-gray-600 underline hover:text-gray-800">
-      Cancel
-    </a>
+    <div class="flex justify-between items-center">
+      <button type="submit" class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded">
+        Save
+      </button>
+      <a href="{% url 'supplier_list' %}" class="text-gray-600 hover:text-gray-800">
+        ⬅ Back to Suppliers
+      </a>
+    </div>
   </form>
 </div>
 {% endblock %}

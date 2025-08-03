@@ -6,7 +6,7 @@ from django.forms import inlineformset_factory
 from .models import Sale, SaleItem
 from .models import Return, SaleItem
 from .models import Category
-
+from .models import Customer, Payment
 
 
 from .models import Supplier
@@ -16,6 +16,62 @@ class SupplierForm(forms.ModelForm):
     class Meta:
         model = Supplier
         fields = ['name', 'contact', 'producte']
+
+
+class CustomerForm(forms.ModelForm):
+    class Meta:
+        model = Customer
+        fields = ['name', 'contact', 'address', 'credit_limit']
+        widgets = {
+            'name': forms.TextInput(attrs={'class': 'w-full p-3 border border-gray-400 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-400'}),
+            'contact': forms.TextInput(attrs={'class': 'w-full p-3 border border-gray-400 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-400'}),
+            'address': forms.Textarea(attrs={'class': 'w-full p-3 border border-gray-400 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-400', 'rows': 3}),
+            'credit_limit': forms.NumberInput(attrs={'class': 'w-full p-3 border border-gray-400 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-400'}),
+        }
+
+
+class PaymentForm(forms.ModelForm):
+    class Meta:
+        model = Payment
+        fields = ['customer', 'amount', 'payment_type', 'notes']
+        widgets = {
+            'customer': forms.Select(attrs={'class': 'w-full p-3 border border-gray-400 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-400'}),
+            'amount': forms.NumberInput(attrs={'class': 'w-full p-3 border border-gray-400 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-400', 'step': '0.01'}),
+            'payment_type': forms.Select(attrs={'class': 'w-full p-3 border border-gray-400 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-400'}),
+            'notes': forms.Textarea(attrs={'class': 'w-full p-3 border border-gray-400 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-400', 'rows': 3}),
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Show all customers but order by outstanding balance
+        self.fields['customer'].queryset = Customer.objects.all().order_by('-current_balance')
+        
+        # Customize the choices to show balance info
+        choices = []
+        for customer in self.fields['customer'].queryset:
+            if customer.current_balance > 0:
+                label = f"{customer.name} ({customer.contact}) - Outstanding: Rs. {customer.current_balance}"
+            else:
+                label = f"{customer.name} ({customer.contact}) - Paid Up"
+            choices.append((customer.id, label))
+        
+        self.fields['customer'].choices = [('', 'Select Customer')] + choices
+
+
+class CreditSaleForm(forms.Form):
+    customer = forms.ModelChoiceField(
+        queryset=Customer.objects.all(),
+        widget=forms.Select(attrs={'class': 'w-full p-3 border border-gray-400 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-400'}),
+        label='Customer'
+    )
+    paid_amount = forms.DecimalField(
+        max_digits=10, 
+        decimal_places=2,
+        widget=forms.NumberInput(attrs={'class': 'w-full p-3 border border-gray-400 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-400', 'step': '0.01'}),
+        label='Amount Paid Now',
+        required=False,
+        initial=0
+    )
 
 
 
@@ -30,9 +86,18 @@ class ProductForm(forms.ModelForm):
 
 
 class StockTransactionForm(forms.Form):
-    sku = forms.CharField(label="Product SKU", max_length=50)
-    quantity = forms.IntegerField()
-    reason = forms.CharField(max_length=200)
+    sku = forms.CharField(
+        label="Product SKU", 
+        max_length=50,
+        widget=forms.TextInput(attrs={'class': 'w-full p-3 border border-gray-400 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-400'})
+    )
+    quantity = forms.IntegerField(
+        widget=forms.NumberInput(attrs={'class': 'w-full p-3 border border-gray-400 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-400'})
+    )
+    reason = forms.CharField(
+        max_length=200,
+        widget=forms.TextInput(attrs={'class': 'w-full p-3 border border-gray-400 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-400'})
+    )
 
 
 
