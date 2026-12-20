@@ -1,0 +1,16 @@
+# SvelteKit / Vite generated output
+frontend/.svelte-kit/
+frontend/build/
+frontend/.vercel/
+
+# Dependencies
+frontend/node_modules/
+
+# Local environment and secrets
+frontend/.env
+frontend/.env.*
+!frontend/.env.example
+
+# Logs and OS files
+*.log
+.DS_Store
